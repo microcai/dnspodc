@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.10)
 project(dnspodc)
 cmake_policy(SET CMP0058 NEW)
+cmake_policy(SET CMP0167 NEW)
 include(CheckCXXCompilerFlag)
 
 set(CMAKE_CXX_STANDARD 14)
@@ -81,7 +82,7 @@ endif()
 
 if (USE_SYSTEM_BOOST)
 set(Boost_USE_STATIC_LIBS OFF)
-find_package(Boost 1.64 COMPONENTS system filesystem locale thread program_options regex date_time coroutine)
+find_package(Boost 1.80 CONFIG COMPONENTS headersfilesystem locale thread program_options regex date_time coroutine)
 
 else()
 	add_definitions(-DBOOST_ALL_STATIC_LINK -DBOOST_AUTO_LINK_NOMANGLE)

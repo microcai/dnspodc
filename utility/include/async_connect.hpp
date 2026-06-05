@@ -1,13 +1,4 @@
-﻿//
-// async_connect.hpp
-// ~~~~~~~~~~~~~~~~~
-//
-// Copyright (c) 2019 Jack (jack dot wgm at gmail dot com)
-//
-// Distributed under the Boost Software License, Version 1.0. (See accompanying
-// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
-//
-
+﻿#pragma once
 #pragma once
 
 #include <boost/asio/dispatch.hpp>
@@ -119,7 +110,7 @@ namespace asio_util {
 
 						auto executor = boost::asio::get_associated_executor(h, stream.get_executor());
 
-						boost::asio::dispatch(executor, [error, h, begin]() mutable
+						boost::asio::dispatch(executor, [error, h = std::move(h), begin]() mutable
 						{
 							do_invoke_handler<std::is_same<ResultType, typename Stream::endpoint_type>::value>().do_result1(h, error, begin);
 

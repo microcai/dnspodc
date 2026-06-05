@@ -10,6 +10,7 @@
 #include <boost/asio/read.hpp>
 #include <boost/asio/streambuf.hpp>
 #include <boost/asio/spawn.hpp>
+#include <boost/asio/buffer.hpp>
 
 #include "url_parser.hpp"
 #include "io.hpp"
@@ -25,7 +26,7 @@ namespace socks
 	const boost::system::error_category& error_category_single()
 	{
 		static error_category error_category_instance;
-		return reinterpret_cast<const boost::system::error_category&>(error_category_instance);
+		return error_category_instance;
 	}
 
 	inline const boost::system::error_category& error_category()
@@ -82,7 +83,7 @@ namespace socks
 	class error_category_impl
 		: public boost::system::error_category
 	{
-		virtual const char* name() const BOOST_SYSTEM_NOEXCEPT
+		virtual const char* name() const noexcept
 		{
 			return "SOCKS";
 		}
@@ -126,10 +127,7 @@ namespace boost {
 	namespace system {
 
 		template <>
-		struct is_error_code_enum<socks::errc::errc_t>
-		{
-			static const bool value = true;
-		};
+		struct is_error_code_enum<socks::errc::errc_t> : public std::true_type {};
 
 	} // namespace system
 } // namespace boost
@@ -148,7 +146,7 @@ namespace socks {
 		std::size_t bytes_to_write = parser.username().empty() ? 3 : 4;
 		boost::asio::streambuf request;
 		boost::asio::mutable_buffer b = request.prepare(bytes_to_write);
-		char* p = boost::asio::buffer_cast<char*>(b);
+		char* p = static_cast<char*>(b.data());
 
 		write_uint8(5, p); // SOCKS VERSION 5.
 		if (parser.username().empty())
@@ -182,7 +180,7 @@ namespace socks {
 			int version;
 
 			boost::asio::const_buffer b1 = response.data();
-			const char* p1 = boost::asio::buffer_cast<const char*>(b1);
+			const char* p1 = static_cast<const char*>(b1.data());
 			version = read_uint8(p1);
 			method = read_uint8(p1);
 			if (version != 5)	// 版本不等于5, 不支持socks5.
@@ -205,7 +203,7 @@ namespace socks {
 
 			std::size_t bytes_to_write1 = parser.username().size() + parser.password().size() + 3;
 			boost::asio::mutable_buffer mb = request.prepare(bytes_to_write1);
-			char* mp = boost::asio::buffer_cast<char*>(mb);
+			char* mp = static_cast<char*>(mb.data());
 
 			write_uint8(1, mp);
 			write_uint8(static_cast<int8_t>(parser.username().size()), mp);
@@ -227,7 +225,7 @@ namespace socks {
 
 			// 读取版本状态.
 			boost::asio::const_buffer cb = response.data();
-			const char* cp = boost::asio::buffer_cast<const char*>(cb);
+			const char* cp = static_cast<const char*>(cb.data());
 
 			int version = read_uint8(cp);
 			int status = read_uint8(cp);
@@ -254,7 +252,7 @@ namespace socks {
 			request.consume(request.size());
 			std::size_t bytes_to_write1 = 7 + target.size();
 			boost::asio::mutable_buffer mb = request.prepare(bytes_to_write1);
-			char* wp = boost::asio::buffer_cast<char*>(mb);
+			char* wp = static_cast<char*>(mb.data());
 
 			// 发送socks5连接命令.
 			write_uint8(5, wp); // SOCKS VERSION 5.
@@ -280,7 +278,7 @@ namespace socks {
 				return ec;
 
 			boost::asio::const_buffer cb = response.data();
-			const char* rp = boost::asio::buffer_cast<const char*>(cb);
+			const char* rp = static_cast<const char*>(cb.data());
 			int version = read_uint8(rp);
 			int resp = read_uint8(rp);
 			read_uint8(rp);	// skip RSV.
@@ -301,7 +299,7 @@ namespace socks {
 				if (ec)
 					return ec;
 
-				rp = boost::asio::buffer_cast<const char*>(response.data()) + 5;
+				rp = static_cast<const char*>(response.data().data()) + 5;
 
 				std::string domain;
 				for (int i = 0; i < domain_length; i++)
@@ -363,14 +361,14 @@ namespace socks {
 		std::size_t bytes_to_write = parser.username().empty() ? 3 : 4;
 		boost::asio::streambuf request;
 		boost::asio::mutable_buffer b = request.prepare(bytes_to_write);
-		char* p = boost::asio::buffer_cast<char*>(b);
+		char* p = static_cast<char*>(b.data());
 
 		write_uint8(SOCKS_VERSION_4, p); // SOCKS VERSION 4.
 		write_uint8(SOCKS_CMD_CONNECT, p); // CONNECT.
 		write_uint16(static_cast<uint16_t>(atoi(target_port.c_str())), p); // DST PORT.
 
 		boost::system::error_code ec;
-		auto address = boost::asio::ip::address_v4::from_string(target, ec);
+		auto address = boost::asio::ip::make_address_v4(target, ec);
 		if (ec)
 			return ec;
 
@@ -394,7 +392,7 @@ namespace socks {
 		if (ec)
 			return ec;
 
-		auto resp = boost::asio::buffer_cast<const char*>(response.data());
+		auto resp = static_cast<const char*>(response.data().data());
 		read_uint8(resp); // VN is the version of the reply code and should be 0.
 		auto cd = read_uint8(resp);
 		if (cd != SOCKS4_REQUEST_GRANTED)
@@ -455,29 +453,30 @@ namespace socks {
 		return {false, ec};
 	}
 
-	template<class Handler>
-	BOOST_ASIO_INITFN_RESULT_TYPE(Handler, void(boost::system::error_code, bool))
+	template<class CompletionToken>
+	BOOST_ASIO_INITFN_RESULT_TYPE(CompletionToken, void(boost::system::error_code, bool))
 	async_do_proxy(const std::string& socks_url,
-		const std::string& address, const std::string& port, tcp::socket& socket, Handler&& handler)
+		const std::string& address, const std::string& port, tcp::socket& socket, CompletionToken&& token)
 	{
-		boost::asio::async_completion<Handler, void(boost::system::error_code, bool)> init(handler);
-
-		boost::asio::spawn(socket.get_executor(),
-			[url = socks_url, &socket, target = address, port = port, handler = init.completion_handler]
-			(boost::asio::yield_context yield) mutable
-		{
-			boost::system::error_code ec;
-			bool ret;
-			std::tie(ret, ec) = do_proxy(url, socket, target, port, yield);
-
-			auto executor = boost::asio::get_associated_executor(handler);
-			boost::asio::post(executor, [ec, ret, handler]() mutable
+		return boost::asio::async_initiate<CompletionToken, void(boost::system::error_code, bool)>(
+			[&](auto completion_handler) mutable
 			{
-				handler(ec, ret);
-			});
-		});
+				// Run proxy negotiation in a spawned coroutine and invoke the completion handler when done.
+				boost::asio::spawn(socket.get_executor(),
+					[url = socks_url, &socket, target = address, port = port, ch = std::move(completion_handler)](boost::asio::yield_context yield) mutable
+				{
+					boost::system::error_code ec;
+					bool ret;
+					std::tie(ret, ec) = do_proxy(url, socket, target, port, yield);
 
-		return init.result.get();
+					auto executor = boost::asio::get_associated_executor(ch);
+					boost::asio::post(executor, [ec, ret, ch = std::move(ch)]() mutable
+					{
+						ch(ec, ret);
+					});
+				});
+			},
+			token);
 	}
 
 }

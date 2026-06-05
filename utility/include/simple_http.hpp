@@ -28,12 +28,11 @@
 
 #include <boost/filesystem.hpp>
 
-#include "async_connect.hpp"
 
 #include "url_parser.hpp"
 #include "socks_proxy.hpp"
 #include "default_cert.hpp"
-#include "async_connect.hpp"
+// use boost::asio::async_connect directly
 
 #define HTTPD_VERSION_STRING	     "daimapay/1.0"
 #define HTTPD_RECEIVE_BODY_MAX		 (200 * 1024 * 1024)
@@ -119,14 +118,14 @@ namespace httpclient
 		using download_handler = std::function<void(const void*, std::size_t)>;
 
 	public:
-		simple_http(net::executor executor, bool check_cert = true)
+		simple_http(net::any_io_executor executor, bool check_cert = true)
 			: m_executor(executor)
 			, m_check_certificate(check_cert)
 		{}
 		~simple_http() = default;
 
 	public:
-		net::executor& get_executor(){ return m_executor;}
+		net::any_io_executor& get_executor(){ return m_executor;}
 
 		// 检查和设置证书认证是否启用.
 		bool check_certificate() const
@@ -210,16 +209,13 @@ namespace httpclient
 				auto executor = boost::asio::get_associated_executor(handler, shttp->m_executor);
 				boost::asio::detail::non_const_lvalue<Handler> handler2(handler);
 
-				net::spawn(shttp->m_executor, [shttp, url, socks, &req, executor, handler = std::move(handler2.value)]
+				net::spawn(shttp->m_executor, [shttp, url, socks, &req, handler = std::move(handler2.value)]
 				(net::yield_context yield) mutable
 				{
 					http_response result;
 					auto ec = shttp->do_async_perform(yield, req, result, url, socks);
-					boost::asio::post(executor, [ec, result = std::move(result), handler]() mutable
-					{
-						handler(ec, result);
-					});
-				}, boost::coroutines::attributes(10 * 1024 * 1024));
+					handler(ec, result);
+				});
 			}
 
 			simple_http* m_simple_http;
@@ -403,7 +399,7 @@ namespace httpclient
 					if (ec)
 						return ec;
 
-					asio_util::async_connect(get_lowest_layer(stream).socket(), socks_results, yield[ec]);
+					net::async_connect(get_lowest_layer(stream).socket(), socks_results, yield[ec]);
 					if (ec)
 						return ec;
 
@@ -415,7 +411,7 @@ namespace httpclient
 				else
 				{
 					// Make the connection on the IP address we get from a lookup
-					asio_util::async_connect(get_lowest_layer(stream).socket(), results, yield[ec]);
+					net::async_connect(get_lowest_layer(stream).socket(), results, yield[ec]);
 					if (ec)
 						return ec;
 				}
@@ -469,7 +465,7 @@ namespace httpclient
 					if (ec)
 						return ec;
 
-					asio_util::async_connect(stream.socket(), socks_results, yield[ec]);
+					net::async_connect(stream.socket(), socks_results, yield[ec]);
 					if (ec)
 						return ec;
 
@@ -481,7 +477,7 @@ namespace httpclient
 				else
 				{
 					// Make the connection on the IP address we get from a lookup
-					asio_util::async_connect(stream.socket(), results, yield[ec]);
+					net::async_connect(stream.socket(), results, yield[ec]);
 					if (ec)
 						return ec;
 				}
@@ -503,108 +499,15 @@ namespace httpclient
 			return ec;
 		}
 
-		template<class S>
-		boost::system::error_code async_read_http(S& stream, beast::flat_buffer& buffer, http_response& msg, net::yield_context yield)
+		template<typename Stream>
+		boost::system::error_code do_perform(Stream& stream, http_request& req, http_response& result, net::yield_context& yield)
 		{
-			boost::beast::http::response_parser<http_response::body_type> p{std::move(msg)};
-			boost::system::error_code ec;
-
-			p.body_limit(std::numeric_limits<std::size_t>::max());
-			std::size_t total = 0;
-
-			boost::filesystem::ofstream file;
-			boost::filesystem::path dumppath(m_dump_file);
-			bool dump_to_file = false;
-
-			if (!m_dump_file.empty())
-			{
-				// create file or directorys.
-				if (dumppath.has_parent_path() && !boost::filesystem::exists(dumppath.parent_path()))
-				{
-					boost::system::error_code ignore_ec;
-					boost::filesystem::create_directories(dumppath.parent_path(), ignore_ec);
-				}
-			}
-
-			do {
-				auto bytes = http::async_read_some(stream, buffer, p, yield[ec]);
-				if (ec)
-					return ec;
-
-				auto& body = p.get().body();
-				auto bodysize = body.size();
-
-				total += bodysize;
-
-				auto length = p.content_length();
-				if (length)
-				{
-					m_content_lentgh = *length;
-					m_content_lentgh_remaining = *p.content_length_remaining();
-
-					m_download_percent = 1.0 - (*m_content_lentgh_remaining / static_cast<double>(*length));
-				}
-
-				if (p.is_header_done() && !dump_to_file)
-				{
-					if (!m_dump_file.empty() && p.get().result() == boost::beast::http::status::ok)
-					{
-						file.open(dumppath, std::ios_base::binary | std::ios_base::trunc);
-						if (file.good())
-							dump_to_file = true;
-					}
-				}
-
-				if ((m_download_handler || dump_to_file) && bodysize > 0)
-				{
-					for (auto const buf : boost::beast::buffers_range(body.data()))
-					{
-						auto bufsize = buf.size();
-						auto bufptr = static_cast<const char*>(buf.data());
-
-						if (dump_to_file)
-							file.write(bufptr, bufsize);
-
-						if (m_download_handler)
-							m_download_handler(bufptr, bufsize);
-					}
-
-					body.consume(body.size());
-				}
-			} while (!p.is_done());
-
-			// Transfer ownership of the message container in the parser to the caller.
-			msg = p.release();
-
-			return ec;
+			return do_async_perform(yield, req, result, m_url);
 		}
 
-		template<class S>
-		boost::system::error_code do_perform(S& stream, http_request& req, http_response& result, net::yield_context yield)
-		{
-			boost::system::error_code ec;
-
-			// Send the HTTP request to the remote host
-			http::async_write(stream, req, yield[ec]);
-			if (ec)
-				return ec;
-
-			// This buffer is used for reading and must be persisted
-			beast::flat_buffer b(HTTPD_RECEIVE_BODY_MAX);
-			b.reserve(HTTPD_RECEIVE_BUFFER_SIZE);
-
-			// Receive the HTTP response
-			ec = async_read_http(stream, b, result, yield);
-			if (ec)
-				return ec;
-
-			do_grace_close<std::decay_t<S>>::doit(stream, yield);
-
-			return ec;
-		}
 
 	private:
-		net::executor m_executor;
+		net::any_io_executor m_executor;
 		variant_socket m_stream;
 		boost::local_shared_ptr<net::ssl::context> m_ssl_ctx;
 		bool m_check_certificate;

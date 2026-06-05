@@ -1,5 +1,7 @@
 
 #include <string>
+#include <iomanip>
+#include <vector>
 #include <iostream>
 #include <boost/asio.hpp>
 #include <boost/asio/spawn.hpp>

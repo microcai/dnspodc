@@ -82,8 +82,6 @@ static std::string getifaddrv6(std::string ifname)
 			info.addr_v6 = v6addr;
 			info.valid_lft = addr->PreferredLifetime;
 			addr_infos.push_back(info);
-			
-
 		}
 	}
 
